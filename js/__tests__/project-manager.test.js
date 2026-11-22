@@ -620,6 +620,171 @@ describe("_loadStart", () => {
         expect(activity.justLoadStart).toHaveBeenCalled();
     });
 
+    it("does not let stale recovery overwrite a newer load after deletion", async () => {
+        const sessionData = JSON.stringify([{ name: "start" }]);
+        const fallbackData = JSON.stringify([{ name: "forward" }]);
+
+        let finishDeletion;
+        const deletionPromise = new Promise(resolve => {
+            finishDeletion = resolve;
+        });
+
+        const deleteSession = jest.fn(() => deletionPromise);
+
+        const activity = makeActivity({
+            storage: {
+                currentProject: "Test",
+                SESSIONTest: fallbackData,
+                removeItem: jest.fn()
+            },
+            sessionStorageManager: {
+                loadSession: jest.fn().mockResolvedValue({
+                    data: sessionData,
+                    timestamp: 100
+                }),
+                deleteSession
+            }
+        });
+
+        activity.blocks.loadNewBlocks = jest.fn(() => 7);
+        activity.blocks._activeLoadToken = 7;
+
+        const pm = new ProjectManager(activity);
+        await pm._loadStart(activity);
+
+        expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
+
+        // Project A fails, starting asynchronous recovery.
+        global.pubsub.emit("loadFailed", {
+            token: 7,
+            error: new Error("project A failed")
+        });
+
+        expect(deleteSession).toHaveBeenCalledWith("SESSIONTest");
+
+        // Project B takes ownership while A's deletion is pending.
+        activity.blocks._activeLoadToken = 8;
+
+        // A's deletion finishes after B has taken over.
+        finishDeletion();
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        // A must not clear B's workspace or start its fallback.
+        expect(activity.sendAllToTrash).not.toHaveBeenCalled();
+        expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
+        expect(activity.justLoadStart).not.toHaveBeenCalled();
+    });
+
+    it("does not let stale recovery overwrite a newer queued load", async () => {
+        const sessionData = JSON.stringify([{ name: "start" }]);
+
+        let finishDeletion;
+        const deletionPromise = new Promise(resolve => {
+            finishDeletion = resolve;
+        });
+
+        const deleteSession = jest.fn(() => deletionPromise);
+
+        const activity = makeActivity({
+            storage: {
+                currentProject: "Test",
+                SESSIONTest: sessionData,
+                removeItem: jest.fn()
+            },
+            sessionStorageManager: {
+                loadSession: jest.fn().mockResolvedValue({
+                    data: sessionData,
+                    timestamp: 100
+                }),
+                deleteSession
+            }
+        });
+
+        activity.blocks.loadNewBlocks = jest.fn(() => 7);
+        activity.blocks._activeLoadToken = 7;
+        activity.blocks._nextLoadToken = 7;
+
+        const pm = new ProjectManager(activity);
+        await pm._loadStart(activity);
+
+        global.pubsub.emit("loadFailed", {
+            token: 7,
+            error: new Error("project A failed")
+        });
+
+        expect(deleteSession).toHaveBeenCalledWith("SESSIONTest");
+
+        // Project B is requested but remains queued behind another load.
+        // The active token is unchanged, but the newest token advances.
+        activity.blocks._nextLoadToken = 8;
+
+        finishDeletion();
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(activity.sendAllToTrash).not.toHaveBeenCalled();
+        expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
+        expect(activity.justLoadStart).not.toHaveBeenCalled();
+    });
+
+    it("does not start a stale fallback after asynchronous fallback deletion", async () => {
+        const localData = JSON.stringify([{ name: "start" }]);
+
+        let finishDeletion;
+        const deletionPromise = new Promise(resolve => {
+            finishDeletion = resolve;
+        });
+
+        const deleteSession = jest.fn(() => deletionPromise);
+
+        const activity = makeActivity({
+            storage: {
+                currentProject: "Test",
+                SESSIONTest: localData,
+                SESSION_TIMESTAMPTest: "200",
+                removeItem: jest.fn()
+            },
+            sessionStorageManager: {
+                loadSession: jest.fn().mockResolvedValue({
+                    data: '{"invalid":',
+                    timestamp: 100
+                }),
+                deleteSession
+            }
+        });
+
+        activity.blocks.loadNewBlocks = jest.fn(() => 7);
+        activity.blocks._activeLoadToken = 7;
+        activity.blocks._nextLoadToken = 7;
+
+        const pm = new ProjectManager(activity);
+        await pm._loadStart(activity);
+
+        expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
+
+        // The local session fails, triggering fallback recovery.
+        global.pubsub.emit("loadFailed", {
+            token: 7,
+            error: new Error("local project failed")
+        });
+
+        // Allow recovery to reach the invalid IndexedDB fallback.
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        // The fallback JSON is malformed, so its deletion is pending.
+        expect(deleteSession).toHaveBeenCalledWith("SESSIONTest");
+
+        // A newer project takes ownership during fallback deletion.
+        activity.blocks._activeLoadToken = 8;
+        activity.blocks._nextLoadToken = 8;
+
+        finishDeletion();
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        // Old recovery must not replace the newer project.
+        expect(activity.justLoadStart).not.toHaveBeenCalled();
+        expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
+    });
+
     it("ignores a 'loadFailed' event tagged with a different load's token", async () => {
         // loadNewBlocks() tags "loadFailed"/"finishedLoading" with the token
         // it returned for the request they belong to; a listener registered
