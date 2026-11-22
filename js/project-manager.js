@@ -399,7 +399,7 @@ class ProjectManager {
     }
 
     justLoadStart() {
-        this.activity.blocks.loadNewBlocks(DATAOBJS);
+        return this.activity.blocks.loadNewBlocks(DATAOBJS);
     }
 
     async _loadStart(that) {
@@ -645,7 +645,23 @@ class ProjectManager {
         let fallbackAttempted = false;
         const recoverFromLoadFailure = async (failedSource, error) => {
             ErrorHandler.recoverable(error, { operation: "loadSessionData" });
+
+            // Remember which project load owns the workspace.
+            const activeToken = that.blocks?._activeLoadToken;
+            const latestToken = that.blocks?._nextLoadToken;
+
             await deleteFromSource(failedSource);
+
+            // Another project may have started or been queued while
+            // asynchronous storage deletion was in progress.
+            // Do not clear its workspace or start a stale fallback.
+            if (
+                that.blocks?._activeLoadToken !== activeToken ||
+                that.blocks?._nextLoadToken !== latestToken
+            ) {
+                pubsub.off("finishedLoading", __afterLoad);
+                return;
+            }
 
             // The failed load may have only partially populated blockList
             // before it threw. Clear those leftover blocks before loading
@@ -680,7 +696,22 @@ class ProjectManager {
                     ErrorHandler.recoverable(fallbackErr, {
                         operation: "loadFallbackSessionData"
                     });
+
+                    // Record ownership before the asynchronous fallback deletion.
+                    const fallbackActiveToken = that.blocks?._activeLoadToken;
+                    const fallbackLatestToken = that.blocks?._nextLoadToken;
+
                     await deleteFromSource(fallbackSource);
+
+                    // A newer project may have started or been queued while
+                    // the failed fallback session was being deleted.
+                    if (
+                        that.blocks?._activeLoadToken !== fallbackActiveToken ||
+                        that.blocks?._nextLoadToken !== fallbackLatestToken
+                    ) {
+                        pubsub.off("finishedLoading", __afterLoad);
+                        return;
+                    }
                 }
             }
 
