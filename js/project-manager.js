@@ -659,6 +659,7 @@ class ProjectManager {
                 that.blocks?._activeLoadToken !== activeToken ||
                 that.blocks?._nextLoadToken !== latestToken
             ) {
+                pubsub.off("finishedLoading", __afterLoad);
                 return;
             }
 
@@ -708,6 +709,7 @@ class ProjectManager {
                         that.blocks?._activeLoadToken !== fallbackActiveToken ||
                         that.blocks?._nextLoadToken !== fallbackLatestToken
                     ) {
+                        pubsub.off("finishedLoading", __afterLoad);
                         return;
                     }
                 }

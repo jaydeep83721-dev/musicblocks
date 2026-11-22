@@ -673,6 +673,13 @@ describe("_loadStart", () => {
         expect(activity.sendAllToTrash).not.toHaveBeenCalled();
         expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
         expect(activity.justLoadStart).not.toHaveBeenCalled();
+        // A later completion from project B must not trigger
+        // project A's abandoned startup completion listener.
+        activity.stage.update.mockClear();
+
+        global.pubsub.emit("finishedLoading", { token: 8 });
+
+        expect(activity.stage.update).not.toHaveBeenCalled();
     });
 
     it("does not let stale recovery overwrite a newer queued load", async () => {
@@ -724,6 +731,12 @@ describe("_loadStart", () => {
         expect(activity.sendAllToTrash).not.toHaveBeenCalled();
         expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
         expect(activity.justLoadStart).not.toHaveBeenCalled();
+        // A newer project's completion must not trigger the abandoned listener.
+        activity.stage.update.mockClear();
+
+        global.pubsub.emit("finishedLoading", { token: 8 });
+
+        expect(activity.stage.update).not.toHaveBeenCalled();
     });
 
     it("does not start a stale fallback after asynchronous fallback deletion", async () => {
@@ -783,6 +796,12 @@ describe("_loadStart", () => {
         // Old recovery must not replace the newer project.
         expect(activity.justLoadStart).not.toHaveBeenCalled();
         expect(activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
+        // A newer project's completion must not trigger the abandoned listener.
+        activity.stage.update.mockClear();
+
+        global.pubsub.emit("finishedLoading", { token: 8 });
+
+        expect(activity.stage.update).not.toHaveBeenCalled();
     });
 
     it("ignores a 'loadFailed' event tagged with a different load's token", async () => {
