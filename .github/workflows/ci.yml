@@ -205,7 +205,16 @@ jobs:
             # There is no fixed coverage minimum here. coverage-delta.yml fails the
             # pull request if coverage drops by more than 0.1 percentage points.
             - name: Run Jest with coverage
-              run: npm test -- --coverage --ci
+              run: npm test -- --coverage --ci --json --outputFile="$RUNNER_TEMP/jest-results.json"
+
+            - name: Save Jest results for PR and master comparisons
+              if: ${{ !cancelled() }}
+              uses: actions/upload-artifact@v4
+              with:
+                  name: jest-results-${{ github.run_attempt }}
+                  path: ${{ runner.temp }}/jest-results.json
+                  if-no-files-found: ignore
+                  retention-days: 14
 
             # Upload to Codecov for the PR-vs-base coverage diff + status check.
             # NOTE: secrets (CODECOV_TOKEN) are NOT available to pull_request runs
