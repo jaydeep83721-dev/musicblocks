@@ -1,0 +1,126 @@
+name: Recheck shared Jest failure
+
+# Fork pilot for the deliberately failing base of PR 4.
+on:
+    push:
+        branches: [test/jest-shared-base]
+
+permissions:
+    contents: read
+    pull-requests: read
+
+concurrency:
+    group: jest-base-recheck-pr4
+    cancel-in-progress: true
+
+jobs:
+    locate:
+        if: github.repository == 'jaydeep83721-dev/musicblocks'
+        runs-on: ubuntu-latest
+        outputs:
+            head: ${{ steps.pr.outputs.head }}
+            comment: ${{ steps.pr.outputs.comment }}
+        steps:
+            - uses: actions/github-script@v7
+              id: pr
+              with:
+                  script: |
+                      const {owner, repo} = context.repo;
+                      const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: 4});
+                      if (pr.state !== "open" || pr.base.ref !== "test/jest-shared-base" ||
+                          pr.base.sha !== context.sha || pr.head.repo?.full_name !== context.payload.repository.full_name) return;
+                      const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: 4});
+                      const comment = comments.find(c => c.user.login === "github-actions[bot]" &&
+                          c.body.startsWith("<!-- musicblocks-jest-followup -->") &&
+                          c.body.includes("Same error on the base."));
+                      if (!comment) return;
+                      core.setOutput("head", pr.head.sha);
+                      core.setOutput("comment", comment.id);
+
+    test:
+        needs: locate
+        if: needs.locate.outputs.head != ''
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        outputs:
+            verdict: ${{ steps.compare.outputs.verdict }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "22"
+            - name: Test the base, PR head, and temporary merge
+              id: compare
+              env:
+                  PR_HEAD: ${{ needs.locate.outputs.head }}
+              run: |
+                  set -euo pipefail
+                  cp scripts/ci/compare-jest.mjs "$RUNNER_TEMP/compare.mjs"
+                  run_suite() {
+                      npm ci
+                      npm test -- --ci --coverage=false --json --outputFile="$RUNNER_TEMP/$1.json"
+                  }
+                  run_suite base
+                  git checkout --detach "$PR_HEAD"
+                  npm ci
+                  if npm test -- --ci --coverage=false --json --outputFile="$RUNNER_TEMP/head.json"; then
+                      echo "verdict=already-passing" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  test -s "$RUNNER_TEMP/head.json"
+                  git checkout --detach "$GITHUB_SHA"
+                  if ! git -c user.name=CI -c user.email=ci@localhost merge --no-commit --no-ff "$PR_HEAD"; then
+                      test -n "$(git ls-files -u)"
+                      echo "verdict=conflict" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  npm ci
+                  if npm test -- --ci --coverage=false --json --outputFile="$RUNNER_TEMP/merged.json"; then
+                      for ref in base merged; do
+                          node "$RUNNER_TEMP/compare.mjs" "$RUNNER_TEMP/head.json" "$PWD" "$RUNNER_TEMP/$ref.json" "$PWD" > "$RUNNER_TEMP/$ref-comparison.json"
+                      done
+                      node - <<'JS' >> "$GITHUB_OUTPUT"
+                  const dir = process.env.RUNNER_TEMP;
+                  const head = require(dir + "/head.json");
+                  const confirmed = ["base", "merged"].every(ref => {
+                      const rows = require(dir + "/" + ref + "-comparison.json");
+                      return rows.length > 0 && rows.length === head.numFailedTests &&
+                          rows.every(row => row.comparison === "passed-on-base");
+                  });
+                  console.log("verdict=" + (confirmed && head.numRuntimeErrorTestSuites === 0 ? "rebase" : "uncertain"));
+                  JS
+                  else
+                      test -s "$RUNNER_TEMP/merged.json"
+                      echo "verdict=still-failing" >> "$GITHUB_OUTPUT"
+                  fi
+
+    notify:
+        needs: [locate, test]
+        runs-on: ubuntu-latest
+        permissions:
+            pull-requests: write
+        steps:
+            - uses: actions/github-script@v7
+              env:
+                  HEAD_SHA: ${{ needs.locate.outputs.head }}
+                  COMMENT_ID: ${{ needs.locate.outputs.comment }}
+                  VERDICT: ${{ needs.test.outputs.verdict }}
+              with:
+                  script: |
+                      const {owner, repo} = context.repo;
+                      const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: 4});
+                      if (pr.state !== "open" || pr.head.sha !== process.env.HEAD_SHA || pr.base.sha !== context.sha) return;
+                      const message = {
+                          rebase: "The PR still fails on its own. The same tests pass on the updated base and with both branches combined. Please rebase to pick up the fix.",
+                          "already-passing": "Jest now passes on the PR head.",
+                          conflict: "The updated base and PR have a merge conflict. Please resolve it and rerun Jest.",
+                          "still-failing": "Jest still fails with the updated base included. Please check the failing run.",
+                          uncertain: "The combined suite passed, but the previously failing assertions could not all be verified."
+                      }[process.env.VERDICT];
+                      if (!message) throw new Error("Missing comparison verdict");
+                      await github.rest.issues.updateComment({owner, repo, comment_id: Number(process.env.COMMENT_ID),
+                          body: "<!-- musicblocks-jest-followup -->\n" + message + "\n[Recheck run](" +
+                              context.serverUrl + "/" + owner + "/" + repo + "/actions/runs/" + context.runId + ")"});
