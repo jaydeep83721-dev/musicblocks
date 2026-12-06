@@ -27,8 +27,11 @@ jobs:
                   script: |
                       const {owner, repo} = context.repo;
                       const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: 4});
+                      const {data: base} = await github.rest.repos.getBranch({
+                          owner, repo, branch: "test/jest-shared-base"
+                      });
                       if (pr.state !== "open" || pr.base.ref !== "test/jest-shared-base" ||
-                          pr.base.sha !== context.sha || pr.head.repo?.full_name !== context.payload.repository.full_name) return;
+                          pr.base.ref !== base.name || base.commit.sha !== context.sha || pr.head.repo?.full_name !== context.payload.repository.full_name) return;
                       const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: 4});
                       const comment = comments.find(c => c.user.login === "github-actions[bot]" &&
                           c.body.startsWith("<!-- musicblocks-jest-followup -->") &&
@@ -112,7 +115,10 @@ jobs:
                   script: |
                       const {owner, repo} = context.repo;
                       const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: 4});
-                      if (pr.state !== "open" || pr.head.sha !== process.env.HEAD_SHA || pr.base.sha !== context.sha) return;
+                      const {data: base} = await github.rest.repos.getBranch({
+                          owner, repo, branch: "test/jest-shared-base"
+                      });
+                      if (pr.state !== "open" || pr.head.sha !== process.env.HEAD_SHA || pr.base.ref !== base.name || base.commit.sha !== context.sha) return;
                       const message = {
                           rebase: "The PR still fails on its own. The same tests pass on the updated base and with both branches combined. Please rebase to pick up the fix.",
                           "already-passing": "Jest now passes on the PR head.",
