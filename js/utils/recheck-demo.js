@@ -1,3 +1,3 @@
-const recheckDemoValue = () => 12;
+const recheckDemoValue = () => 48;
 
 module.exports = { recheckDemoValue };
